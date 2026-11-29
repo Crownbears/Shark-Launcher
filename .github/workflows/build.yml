@@ -1,0 +1,26 @@
+name: Windows kurulum dosyasini derle
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Surumu etiketten al, guncelleme deposunu ayarla
+        run: node scripts/prepare-release.js
+      - name: Bagimliliklari kur
+        run: npm install
+      - name: Derle ve release'e yukle
+        run: npx electron-builder --win --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
