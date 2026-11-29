@@ -9,7 +9,7 @@ if (app.isPackaged) {
   try { autoUpdater = require('electron-updater').autoUpdater; } catch (e) { /* güncelleme yok */ }
 }
 
-const BASE = path.join(app.getPath('appData'), '.korsan_launcher');
+const BASE = path.join(app.getPath('appData'), '.crownbears_launcher');
 core.init(BASE, app.getVersion());
 
 let win = null;
@@ -61,7 +61,7 @@ function createWindow() {
     height: 740,
     minWidth: 900,
     minHeight: 600,
-    title: 'Korsan Launcher',
+    title: 'Crownbears Launcher',
     backgroundColor: '#16181c',
     icon: path.join(__dirname, 'build', 'icon.png'),
     autoHideMenuBar: true,

@@ -1,5 +1,5 @@
 'use strict';
-// Korsan Launcher çekirdeği: indirme, Java, Fabric, profiller, Modrinth, skin, oyunu başlatma.
+// Crownbears Launcher çekirdeği: indirme, Java, Fabric, profiller, Modrinth, skin, oyunu başlatma.
 
 const fs = require('fs');
 const fsp = fs.promises;
@@ -28,11 +28,11 @@ const DEFAULT_SETTINGS = {
   skinPath: '',
 };
 
-let UA = 'KorsanLauncher';
+let UA = 'CrownbearsLauncher';
 const P = {};
 
 function init(base, version) {
-  UA = `KorsanLauncher/${version} (arkadas-launcher)`;
+  UA = `CrownbearsLauncher/${version} (arkadas-launcher)`;
   P.base = base;
   P.versions = path.join(base, 'versions');
   P.libs = path.join(base, 'libraries');
@@ -690,7 +690,7 @@ async function launchProfile(profileId, hooks) {
     auth_uuid: offlineUuid(username), auth_access_token: '0', auth_session: '0',
     clientid: '0', auth_xuid: '0', user_type: 'legacy', user_properties: '{}',
     version_type: meta.type || 'release', natives_directory: nativesDir,
-    launcher_name: 'KorsanLauncher', launcher_version: '1', classpath,
+    launcher_name: 'CrownbearsLauncher', launcher_version: '1', classpath,
   };
 
   let jvmArgs;

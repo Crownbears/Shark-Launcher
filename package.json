@@ -1,10 +1,10 @@
 {
-  "name": "korsan-launcher",
-  "productName": "Korsan Launcher",
+  "name": "crownbears-launcher",
+  "productName": "Crownbears Launcher",
   "version": "1.0.0",
-  "description": "Korsan Launcher - modern Minecraft launcher",
+  "description": "Crownbears Launcher - modern Minecraft launcher",
   "main": "main.js",
-  "author": "Korsan",
+  "author": "Crownbears",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
@@ -19,8 +19,8 @@
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "com.korsan.launcher",
-    "productName": "Korsan Launcher",
+    "appId": "com.crownbears.launcher",
+    "productName": "Crownbears Launcher",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -33,7 +33,7 @@
       "build/icon.png",
       "package.json"
     ],
-    "artifactName": "KorsanLauncher-Setup.${ext}",
+    "artifactName": "CrownbearsLauncher-Setup.${ext}",
     "win": {
       "target": [
         {
@@ -50,7 +50,7 @@
       "perMachine": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Korsan Launcher",
+      "shortcutName": "Crownbears Launcher",
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false
     }

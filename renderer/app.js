@@ -106,7 +106,7 @@
     const nav = [['home', 'Profiller', 'home'], ['browse', 'Gözat', 'compass'], ['skin', 'Skin', 'user'], ['settings', 'Ayarlar', 'settings']];
     const active = (id) => state.page === id || (id === 'home' && state.page === 'profile');
     $('#sidebar').innerHTML =
-      '<div class="nav-logo">K</div>' +
+      '<div class="nav-logo">C</div>' +
       nav.map(([id, label, ic]) => `<button class="nav-btn ${active(id) ? 'active' : ''}" data-act="nav" data-page="${id}">${icon(ic, 22)}<span>${label}</span></button>`).join('') +
       '<div class="nav-spacer"></div>' +
       `<div class="avatar" data-act="nav" data-page="skin" title="${esc(state.settings.username)}">${state.skin ? '<canvas id="avatar" width="40" height="40"></canvas>' : esc((state.settings.username || '?')[0].toUpperCase())}</div>`;
@@ -421,7 +421,7 @@
         <div class="row"><div><div class="t">Oyun açılınca launcher'ı küçült</div><div class="d">Oyun kapanınca geri gelir.</div></div>${sw('minimizeOnLaunch', s.minimizeOnLaunch)}</div>
         <div class="row"><div><div class="t">Java</div><div class="d">Gerekli Java sürümü otomatik indirilir (adoptium.net).</div></div><span class="muted">Otomatik</span></div></div>
       <div class="panel"><h2>Hakkında</h2>
-        <div class="row"><div><div class="t">Korsan Launcher v${esc(state.info.version)}</div><div class="d">Yeni sürümler açılışta otomatik indirilir.</div></div>${upd}</div>
+        <div class="row"><div><div class="t">Crownbears Launcher v${esc(state.info.version)}</div><div class="d">Yeni sürümler açılışta otomatik indirilir.</div></div>${upd}</div>
         <div class="row"><div><div class="t">Launcher klasörü</div><div class="d">Oyun dosyaları, profiller ve Java burada.</div></div><button class="btn" data-act="open-base">${icon('folder', 16)} Aç</button></div></div>`;
   }
 
