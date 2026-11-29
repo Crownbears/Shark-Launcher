@@ -27,5 +27,5 @@ jobs:
       - name: Kurulum dosyasini Actions'a da yukle (yedek)
         uses: actions/upload-artifact@v4
         with:
-          name: KorsanLauncher-Setup
+          name: CrownbearsLauncher-Setup
           path: dist/*.exe
