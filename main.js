@@ -3,14 +3,26 @@ const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Menu } = requir
 const path = require('path');
 const os = require('os');
 const core = require('./core');
+const auth = require('./auth');
+const fs = require('fs');
 
 let autoUpdater = null;
 if (app.isPackaged) {
   try { autoUpdater = require('electron-updater').autoUpdater; } catch (e) { /* güncelleme yok */ }
 }
 
-const BASE = path.join(app.getPath('appData'), '.crownbears_launcher');
+const BASE = path.join(app.getPath('appData'), '.shark_launcher');
+// Eski adlarla kurulmuş veriler varsa yeni klasöre taşı (profiller ve hesap kaybolmasın)
+if (!fs.existsSync(BASE)) {
+  for (const old of ['.crownbears_launcher', '.korsan_launcher']) {
+    const oldDir = path.join(app.getPath('appData'), old);
+    if (fs.existsSync(oldDir)) {
+      try { fs.renameSync(oldDir, BASE); break; } catch (e) { /* taşınamadı, yeni başlanır */ }
+    }
+  }
+}
 core.init(BASE, app.getVersion());
+auth.init(BASE);
 
 let win = null;
 const running = new Map(); // profileId -> child process
@@ -61,7 +73,7 @@ function createWindow() {
     height: 740,
     minWidth: 900,
     minHeight: 600,
-    title: 'Crownbears Launcher',
+    title: 'Shark Launcher',
     backgroundColor: '#16181c',
     icon: path.join(__dirname, 'build', 'icon.png'),
     autoHideMenuBar: true,
@@ -112,13 +124,17 @@ if (!app.requestSingleInstanceLock()) {
 // ---------------------------------------------------------------------------
 // IPC
 // ---------------------------------------------------------------------------
-handle('app:info', () => ({
-  version: app.getVersion(),
-  platform: process.platform,
-  totalMemMB: Math.floor(os.totalmem() / 1024 / 1024),
-  base: BASE,
-  packaged: app.isPackaged,
-}));
+handle('app:info', () => {
+  const k = core.getKeys();
+  return {
+    version: app.getVersion(),
+    platform: process.platform,
+    totalMemMB: Math.floor(os.totalmem() / 1024 / 1024),
+    base: BASE,
+    packaged: app.isPackaged,
+    hasCf: !!k.cf, hasMs: !!k.ms, cfFromBuild: k.cfFromBuild, msFromBuild: k.msFromBuild,
+  };
+});
 handle('app:open-base', () => shell.openPath(BASE));
 
 handle('settings:get', () => core.loadSettings());
@@ -144,6 +160,30 @@ handle('content:toggle', (id, type, file) => core.toggleContent(id, type, file))
 handle('content:delete', (id, type, file) => core.deleteContent(id, type, file));
 
 handle('mr:search', (o) => core.mrSearch(o));
+handle('cf:search', (o) => core.cfSearch(o));
+handle('cf:categories', () => core.cfCategories());
+handle('cf:install', async (profileId, modId) => {
+  const hooks = makeHooks(profileId);
+  try {
+    return await core.cfInstall(profileId, modId, hooks);
+  } finally {
+    send('task', { done: true });
+  }
+});
+
+handle('optifine:pick', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'OptiFine .jar dosyasını seç',
+    filters: [{ name: 'OptiFine', extensions: ['jar'] }],
+    properties: ['openFile'],
+  });
+  return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+});
+
+handle('auth:status', () => auth.status());
+handle('auth:login', () => auth.startLogin(core.getKeys().ms, send));
+handle('auth:cancel', () => auth.cancel());
+handle('auth:logout', () => auth.logout());
 handle('mr:install', async (profileId, projectId, type) => {
   const hooks = makeHooks(profileId);
   try {
@@ -160,6 +200,7 @@ handle('play', async (profileId) => {
   (async () => {
     const hooks = makeHooks(profileId);
     try {
+      hooks.getAuth = () => auth.getLaunchAuth();
       hooks.exit = (code) => {
         running.delete(profileId);
         send('game', { profileId, state: 'stopped', code });

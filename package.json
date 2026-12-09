@@ -1,10 +1,10 @@
 {
-  "name": "crownbears-launcher",
-  "productName": "Crownbears Launcher",
-  "version": "1.0.0",
-  "description": "Crownbears Launcher - modern Minecraft launcher",
+  "name": "shark-launcher",
+  "productName": "Shark Launcher",
+  "version": "2.0.0",
+  "description": "Shark Launcher - modern Minecraft launcher",
   "main": "main.js",
-  "author": "Crownbears",
+  "author": "Shark",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
@@ -19,8 +19,8 @@
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "com.crownbears.launcher",
-    "productName": "Crownbears Launcher",
+    "appId": "com.shark.launcher",
+    "productName": "Shark Launcher",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -28,12 +28,14 @@
     "files": [
       "main.js",
       "core.js",
+      "build-config.json",
+      "auth.js",
       "preload.js",
       "renderer/**/*",
       "build/icon.png",
       "package.json"
     ],
-    "artifactName": "CrownbearsLauncher-Setup.${ext}",
+    "artifactName": "SharkLauncher-Setup.${ext}",
     "win": {
       "target": [
         {
@@ -50,7 +52,7 @@
       "perMachine": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Crownbears Launcher",
+      "shortcutName": "Shark Launcher",
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false
     }

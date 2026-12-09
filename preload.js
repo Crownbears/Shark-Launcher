@@ -25,6 +25,14 @@ contextBridge.exposeInMainWorld('api', {
   deleteContent: (id, type, file) => call('content:delete', id, type, file),
 
   search: (o) => call('mr:search', o),
+  cfSearch: (o) => call('cf:search', o),
+  cfCategories: () => call('cf:categories'),
+  cfInstall: (id, modId) => call('cf:install', id, modId),
+  pickOptifine: () => call('optifine:pick'),
+  authStatus: () => call('auth:status'),
+  authLogin: () => call('auth:login'),
+  authCancel: () => call('auth:cancel'),
+  authLogout: () => call('auth:logout'),
   install: (id, projectId, type) => call('mr:install', id, projectId, type),
 
   play: (id) => call('play', id),

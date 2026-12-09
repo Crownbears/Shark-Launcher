@@ -1,5 +1,6 @@
 'use strict';
-// Crownbears Launcher çekirdeği: indirme, Java, Fabric, profiller, Modrinth, skin, oyunu başlatma.
+// Shark Launcher çekirdeği: indirme, Java, yükleyiciler (Fabric/Quilt/Forge/NeoForge/OptiFine),
+// profiller, Modrinth, CurseForge, skin ve oyunu başlatma.
 
 const fs = require('fs');
 const fsp = fs.promises;
@@ -12,42 +13,57 @@ const AdmZip = require('adm-zip');
 
 const MANIFEST_URL = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
 const ASSET_URL = 'https://resources.download.minecraft.net';
-const FABRIC_META = 'https://meta.fabricmc.net/v2';
 const MR = 'https://api.modrinth.com/v2';
+const CF = 'https://api.curseforge.com/v1';
+const FORGE_PROMOS = 'https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json';
+const NEO_API = 'https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge';
+const META = {
+  fabric: { base: 'https://meta.fabricmc.net/v2', prefix: 'fabric-loader' },
+  quilt: { base: 'https://meta.quiltmc.org/v3', prefix: 'quilt-loader' },
+};
 
 const OS_NAME = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'osx' : 'linux';
 const ARCH = process.arch;
 
 const TYPE_DIR = { mod: 'mods', resourcepack: 'resourcepacks', shader: 'shaderpacks' };
+const LOADERS = ['vanilla', 'fabric', 'quilt', 'forge', 'neoforge', 'optifine'];
+const MR_LOADERS = { fabric: ['fabric'], quilt: ['quilt', 'fabric'], forge: ['forge'], neoforge: ['neoforge'] };
+const CF_LOADER = { forge: 1, fabric: 4, quilt: 5, neoforge: 6 };
+const CF_SORT = { relevance: 2, downloads: 6, updated: 3, newest: 11, name: 4 };
+
 const DEFAULT_SETTINGS = {
   theme: 'dark', // dark | light | system
   username: 'Oyuncu',
+  accountMode: 'offline', // offline | microsoft
   ram: 2048,
   showSnapshots: false,
   minimizeOnLaunch: true,
   skinPath: '',
+  curseforgeKey: '',
+  msClientId: '',
 };
 
-let UA = 'CrownbearsLauncher';
+let UA = 'SharkLauncher';
 const P = {};
 
 function init(base, version) {
-  UA = `CrownbearsLauncher/${version} (arkadas-launcher)`;
+  UA = `SharkLauncher/${version} (arkadas-launcher)`;
   P.base = base;
   P.versions = path.join(base, 'versions');
   P.libs = path.join(base, 'libraries');
   P.assets = path.join(base, 'assets');
   P.java = path.join(base, 'java');
+  P.cache = path.join(base, 'cache');
   P.profiles = path.join(base, 'profiles');
   P.settings = path.join(base, 'settings.json');
   P.skin = path.join(base, 'skin.png');
-  for (const k of ['base', 'versions', 'libs', 'assets', 'java', 'profiles']) {
+  for (const k of ['base', 'versions', 'libs', 'assets', 'java', 'cache', 'profiles']) {
     fs.mkdirSync(P[k], { recursive: true });
   }
 }
 
 // ---------------------------------------------------------------------------
-// Ayarlar
+// Ayarlar ve anahtarlar
 // ---------------------------------------------------------------------------
 function loadSettings() {
   let s = {};
@@ -58,22 +74,44 @@ function loadSettings() {
 function saveSettings(patch) {
   const s = Object.assign(loadSettings(), patch || {});
   if (!['dark', 'light', 'system'].includes(s.theme)) s.theme = 'dark';
+  if (!['offline', 'microsoft'].includes(s.accountMode)) s.accountMode = 'offline';
   s.ram = Math.min(65536, Math.max(1024, Number(s.ram) || 2048));
   s.showSnapshots = !!s.showSnapshots;
   s.minimizeOnLaunch = !!s.minimizeOnLaunch;
+  s.curseforgeKey = String(s.curseforgeKey || '').trim();
+  s.msClientId = String(s.msClientId || '').trim();
   fs.writeFileSync(P.settings, JSON.stringify(s, null, 2));
   return s;
+}
+
+// Derleme sırasında (GitHub secrets) eklenen anahtarlar: build-config.json
+function loadBuildConfig() {
+  try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'build-config.json'), 'utf8')); } catch (e) { return {}; }
+}
+function getKeys() {
+  const b = loadBuildConfig();
+  const s = loadSettings();
+  return {
+    cf: String(s.curseforgeKey || b.curseforgeKey || '').trim(),
+    ms: String(s.msClientId || b.msClientId || '').trim(),
+    cfFromBuild: !!b.curseforgeKey,
+    msFromBuild: !!b.msClientId,
+  };
 }
 
 // ---------------------------------------------------------------------------
 // Ağ / dosya yardımcıları
 // ---------------------------------------------------------------------------
-async function fetchJson(url) {
+async function fetchJson(url, headers) {
   const res = await fetch(url, {
-    headers: { 'User-Agent': UA, Accept: 'application/json' },
+    headers: Object.assign({ 'User-Agent': UA, Accept: 'application/json' }, headers || {}),
     signal: AbortSignal.timeout(30000),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}: ${url}`);
+  if (!res.ok) {
+    const err = new Error(`HTTP ${res.status}: ${url}`);
+    err.status = res.status;
+    throw err;
+  }
   return res.json();
 }
 
@@ -140,6 +178,24 @@ function execFileP(file, args) {
   });
 }
 
+// Java ile bir komut çalıştırır (yükleyiciler için); çıktıyı log'a akıtır.
+function runJava(java, args, cwd, hooks) {
+  return new Promise((resolve, reject) => {
+    const tail = [];
+    const c = spawn(java, args, { cwd, windowsHide: true });
+    const on = (d) => String(d).split(/\r?\n/).filter(Boolean).forEach((l) => {
+      tail.push(l);
+      if (tail.length > 15) tail.shift();
+      hooks.log(l);
+    });
+    c.stdout.on('data', on);
+    c.stderr.on('data', on);
+    c.on('error', reject);
+    c.on('exit', (code) => (code === 0 ? resolve()
+      : reject(new Error(`Yükleyici başarısız oldu (kod ${code}).\n` + tail.slice(-6).join('\n')))));
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Mojang sürüm JSON yardımcıları
 // ---------------------------------------------------------------------------
@@ -194,6 +250,19 @@ function mavenPath(name) {
   return `${g.replace(/\./g, '/')}/${a}/${v}/${a}-${v}${cl}.jar`;
 }
 
+function cmpVer(a, b) {
+  const pa = String(a).split(/[.\-+]/);
+  const pb = String(b).split(/[.\-+]/);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] === undefined ? '' : pa[i];
+    const y = pb[i] === undefined ? '' : pb[i];
+    const nx = /^\d+$/.test(x);
+    const ny = /^\d+$/.test(y);
+    if (nx && ny) { if (+x !== +y) return +x - +y; } else if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
 let manifestCache = null;
 async function getManifest() {
   if (manifestCache) return manifestCache;
@@ -212,17 +281,39 @@ async function getManifest() {
   }
 }
 
-let fabricGamesCache = null;
+// NeoForge sürüm numarası, Minecraft sürümünden türer (1.21.1 -> 21.1.x)
+function neoPrefix(mc) {
+  const m = /^1\.(\d+)(?:\.(\d+))?$/.exec(mc);
+  return m ? `${m[1]}.${m[2] || 0}.` : mc + '.';
+}
+
+let loaderListsCache = null;
+async function loadLoaderLists(manifest) {
+  if (loaderListsCache) return loaderListsCache;
+  const rs = await Promise.allSettled([
+    fetchJson(META.fabric.base + '/versions/game'),
+    fetchJson(META.quilt.base + '/versions/game'),
+    fetchJson(FORGE_PROMOS),
+    fetchJson(NEO_API),
+  ]);
+  const out = { fabric: [], quilt: [], forge: [], neoforge: [] };
+  if (rs[0].status === 'fulfilled') out.fabric = rs[0].value.map((g) => g.version);
+  if (rs[1].status === 'fulfilled') out.quilt = rs[1].value.map((g) => g.version);
+  if (rs[2].status === 'fulfilled') {
+    out.forge = [...new Set(Object.keys(rs[2].value.promos || {}).map((k) => k.replace(/-(latest|recommended)$/, '')))];
+  }
+  if (rs[3].status === 'fulfilled') {
+    const vs = rs[3].value.versions || [];
+    out.neoforge = manifest.versions.map((v) => v.id).filter((id) => vs.some((v) => v.startsWith(neoPrefix(id))));
+  }
+  if (rs.every((r) => r.status === 'fulfilled')) loaderListsCache = out;
+  return out;
+}
+
 async function listVersions() {
   const m = await getManifest();
-  if (!fabricGamesCache) {
-    try {
-      fabricGamesCache = (await fetchJson(FABRIC_META + '/versions/game')).map((g) => g.version);
-    } catch (e) {
-      fabricGamesCache = [];
-    }
-  }
-  return { versions: m.versions.map((v) => ({ id: v.id, type: v.type })), fabric: fabricGamesCache };
+  const loaders = await loadLoaderLists(m);
+  return { versions: m.versions.map((v) => ({ id: v.id, type: v.type })), loaders };
 }
 
 async function loadMeta(vid) {
@@ -253,28 +344,6 @@ async function loadMeta(vid) {
   }
   meta._jarId = vid;
   return meta;
-}
-
-async function ensureFabric(game) {
-  try {
-    const loaders = await fetchJson(`${FABRIC_META}/versions/loader/${game}`);
-    const pick = loaders.find((l) => l.loader && l.loader.stable) || loaders[0];
-    const lv = pick.loader.version;
-    const fid = `fabric-loader-${lv}-${game}`;
-    const p = path.join(P.versions, fid, fid + '.json');
-    if (!fs.existsSync(p)) {
-      const prof = await fetchJson(`${FABRIC_META}/versions/loader/${game}/${lv}/profile/json`);
-      await fsp.mkdir(path.dirname(p), { recursive: true });
-      await fsp.writeFile(p, JSON.stringify(prof));
-    }
-    return fid;
-  } catch (e) {
-    const local = fs.existsSync(P.versions)
-      ? fs.readdirSync(P.versions).filter((n) => n.startsWith('fabric-loader-') && n.endsWith('-' + game)).sort()
-      : [];
-    if (local.length) return local[local.length - 1];
-    throw new Error('Fabric bilgisi alınamadı. Bu sürüm Fabric\'i desteklemiyor olabilir ya da internet yok.');
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -321,6 +390,152 @@ async function ensureJava(major, hooks) {
 }
 
 // ---------------------------------------------------------------------------
+// Yükleyiciler: Fabric / Quilt / Forge / NeoForge / OptiFine
+// ---------------------------------------------------------------------------
+async function ensureFabricLike(kind, game) {
+  const m = META[kind];
+  try {
+    const loaders = await fetchJson(`${m.base}/versions/loader/${game}`);
+    const pick = loaders.find((l) => l.loader && l.loader.stable)
+      || loaders.find((l) => l.loader && !String(l.loader.version).includes('-'))
+      || loaders[0];
+    const lv = pick.loader.version;
+    const fid = `${m.prefix}-${lv}-${game}`;
+    const p = path.join(P.versions, fid, fid + '.json');
+    if (!fs.existsSync(p)) {
+      const prof = await fetchJson(`${m.base}/versions/loader/${game}/${lv}/profile/json`);
+      await fsp.mkdir(path.dirname(p), { recursive: true });
+      await fsp.writeFile(p, JSON.stringify(prof));
+    }
+    return fid;
+  } catch (e) {
+    const local = fs.existsSync(P.versions)
+      ? fs.readdirSync(P.versions).filter((n) => n.startsWith(m.prefix + '-') && n.endsWith('-' + game)).sort()
+      : [];
+    if (local.length) return local[local.length - 1];
+    throw new Error(`${kind === 'quilt' ? 'Quilt' : 'Fabric'} bilgisi alınamadı. Bu sürümü desteklemiyor olabilir ya da internet yok.`);
+  }
+}
+
+async function resolveForge(mc) {
+  const promos = (await fetchJson(FORGE_PROMOS)).promos || {};
+  const v = promos[`${mc}-recommended`] || promos[`${mc}-latest`];
+  if (!v) throw new Error(`Forge, Minecraft ${mc} için bulunamadı.`);
+  const full = `${mc}-${v}`;
+  return {
+    ver: v,
+    id: `${mc}-forge-${v}`,
+    url: `https://maven.minecraftforge.net/net/minecraftforge/forge/${full}/forge-${full}-installer.jar`,
+  };
+}
+
+async function resolveNeoForge(mc) {
+  const data = await fetchJson(NEO_API);
+  const prefix = neoPrefix(mc);
+  const list = (data.versions || []).filter((v) => v.startsWith(prefix)).sort(cmpVer);
+  if (!list.length) throw new Error(`NeoForge, Minecraft ${mc} için bulunamadı.`);
+  const stable = list.filter((v) => !/-(alpha|beta|rc|snapshot)/i.test(v));
+  const pick = (stable.length ? stable : list)[(stable.length ? stable : list).length - 1];
+  return {
+    ver: pick,
+    id: `neoforge-${pick}`,
+    url: `https://maven.neoforged.net/releases/net/neoforged/neoforge/${pick}/neoforge-${pick}-installer.jar`,
+  };
+}
+
+async function prefetchVanilla(mc, hooks) {
+  const meta = await loadMeta(mc);
+  const c = meta.downloads.client;
+  hooks.task('Minecraft dosyası indiriliyor...');
+  await download(c.url, path.join(P.versions, mc, mc + '.jar'), { sha1: c.sha1 });
+  return meta;
+}
+
+const versionJsonExists = (id) => fs.existsSync(path.join(P.versions, id, id + '.json'));
+
+async function ensureForgeLike(profile, hooks) {
+  const kind = profile.loader;
+  const nice = kind === 'forge' ? 'Forge' : 'NeoForge';
+  const info = kind === 'forge' ? await resolveForge(profile.version) : await resolveNeoForge(profile.version);
+  if (versionJsonExists(info.id)) return info.id;
+
+  const meta = await prefetchVanilla(profile.version, hooks);
+  const java = await ensureJava((meta.javaVersion && meta.javaVersion.majorVersion) || 8, hooks);
+  const inst = path.join(P.cache, `${kind}-${info.ver}-installer.jar`);
+  await download(info.url, inst, { onProgress: (a, b) => hooks.task(`${nice} yükleyicisi indiriliyor`, a, b, 'bytes') });
+
+  const lp = path.join(P.base, 'launcher_profiles.json');
+  if (!fs.existsSync(lp)) fs.writeFileSync(lp, JSON.stringify({ profiles: {}, settings: {}, version: 3 }));
+  hooks.task(`${nice} kuruluyor (birkaç dakika sürebilir)...`);
+  hooks.log(`${nice} ${info.ver} yükleyicisi çalıştırılıyor...`);
+  await runJava(java, ['-jar', inst, '--installClient', P.base], P.base, hooks);
+
+  if (versionJsonExists(info.id)) return info.id;
+  const found = fs.readdirSync(P.versions).filter((n) => n.includes(kind) && n.includes(info.ver) && versionJsonExists(n));
+  if (found.length) return found[0];
+  throw new Error(`${nice} kurulumu bitti ama sürüm dosyası bulunamadı.`);
+}
+
+function parseOptifineName(file) {
+  const m = /OptiFine_(\d+(?:\.\d+){1,2})_(HD_[A-Za-z0-9_]+)\.jar$/i.exec(path.basename(file));
+  return m ? { mc: m[1], edition: m[2] } : null;
+}
+
+async function ensureOptiFine(profile, hooks) {
+  const edition = profile.optifine && profile.optifine.edition;
+  const ofJar = path.join(profileDir(profile.id), 'optifine', 'OptiFine.jar');
+  if (!edition || !fs.existsSync(ofJar)) throw new Error('OptiFine dosyası bulunamadı. Profili silip OptiFine .jar dosyasıyla yeniden oluştur.');
+  const mc = profile.version;
+  const id = `${mc}-OptiFine_${edition}`;
+  if (versionJsonExists(id)) return id;
+
+  const meta = await prefetchVanilla(mc, hooks);
+  const java = await ensureJava((meta.javaVersion && meta.javaVersion.majorVersion) || 8, hooks);
+  const tag = `${mc}_${edition}`;
+  const outJar = path.join(P.libs, 'optifine', 'OptiFine', tag, `OptiFine-${tag}.jar`);
+  fs.mkdirSync(path.dirname(outJar), { recursive: true });
+  hooks.task('OptiFine kuruluyor...');
+  hooks.log('OptiFine, Minecraft dosyasına uyarlanıyor...');
+  await runJava(java, ['-cp', ofJar, 'optifine.Patcher', path.join(P.versions, mc, mc + '.jar'), ofJar, outJar], P.base, hooks);
+  if (!fs.existsSync(outJar)) throw new Error('OptiFine dosyası oluşturulamadı. Bu OptiFine sürümü otomatik kurulumu desteklemiyor olabilir.');
+
+  // launchwrapper-of kütüphanesini OptiFine jar'ının içinden çıkar
+  const z = new AdmZip(ofJar);
+  let lwVer = null;
+  for (const e of z.getEntries()) {
+    const m = /^launchwrapper-of-([\d.]+)\.jar$/.exec(e.entryName);
+    if (m) {
+      lwVer = m[1];
+      const dir = path.join(P.libs, 'optifine', 'launchwrapper-of', lwVer);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, e.entryName), e.getData());
+    }
+  }
+  const libs = [{ name: `optifine:OptiFine:${tag}` }];
+  if (lwVer) libs.push({ name: `optifine:launchwrapper-of:${lwVer}` });
+  const child = {
+    id, inheritsFrom: mc, type: meta.type || 'release',
+    mainClass: 'net.minecraft.launchwrapper.Launch', libraries: libs,
+  };
+  if (meta.arguments) child.arguments = { game: ['--tweakClass', 'optifine.OptiFineTweaker'] };
+  else child.minecraftArguments = (meta.minecraftArguments || '') + ' --tweakClass optifine.OptiFineTweaker';
+  fs.mkdirSync(path.join(P.versions, id), { recursive: true });
+  fs.writeFileSync(path.join(P.versions, id, id + '.json'), JSON.stringify(child, null, 2));
+  return id;
+}
+
+async function ensureLoader(profile, hooks) {
+  switch (profile.loader) {
+    case 'fabric': return ensureFabricLike('fabric', profile.version);
+    case 'quilt': return ensureFabricLike('quilt', profile.version);
+    case 'forge':
+    case 'neoforge': return ensureForgeLike(profile, hooks);
+    case 'optifine': return ensureOptiFine(profile, hooks);
+    default: return profile.version;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Profiller
 // ---------------------------------------------------------------------------
 function validId(id) {
@@ -356,17 +571,29 @@ function slug(s) {
   return String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'profil';
 }
 
-function createProfile({ name, version, loader }) {
+function createProfile({ name, version, loader, optifineJar }) {
   name = String(name || '').trim();
   if (!name) throw new Error('Profil adı boş olamaz.');
+  loader = LOADERS.includes(loader) ? loader : 'vanilla';
+  let extra = {};
+  let optifineInfo = null;
+  if (loader === 'optifine') {
+    if (!optifineJar) throw new Error('OptiFine .jar dosyasını seç.');
+    optifineInfo = parseOptifineName(optifineJar);
+    if (!optifineInfo) throw new Error('Dosya adı tanınmadı. OptiFine_1.20.1_HD_U_I6.jar gibi bir ad bekleniyor.');
+    version = optifineInfo.mc;
+    extra = { optifine: { edition: optifineInfo.edition } };
+  }
   if (!version) throw new Error('Bir Minecraft sürümü seç.');
   const id = slug(name).slice(0, 30) + '-' + crypto.randomBytes(3).toString('hex');
-  const prof = {
-    id, name, version,
-    loader: loader === 'fabric' ? 'fabric' : 'vanilla',
-    ram: null, created: Date.now(), lastPlayed: null, content: {},
-  };
+  const prof = Object.assign({
+    id, name, version, loader, ram: null, created: Date.now(), lastPlayed: null, content: {},
+  }, extra);
   fs.mkdirSync(path.join(profileDir(id), 'mods'), { recursive: true });
+  if (optifineInfo) {
+    fs.mkdirSync(path.join(profileDir(id), 'optifine'), { recursive: true });
+    fs.copyFileSync(optifineJar, path.join(profileDir(id), 'optifine', 'OptiFine.jar'));
+  }
   writeProfile(prof);
   return prof;
 }
@@ -407,6 +634,7 @@ function listContent(id) {
         type, file: base, enabled,
         title: info.title || base, icon: info.icon || null,
         projectId: info.projectId || null, auto: !!info.auto, version: info.version || '',
+        source: info.source || '',
       });
     }
   }
@@ -415,8 +643,7 @@ function listContent(id) {
 
 function contentPath(id, type, file) {
   if (!TYPE_DIR[type]) throw new Error('Geçersiz içerik türü.');
-  const base = path.basename(file);
-  return path.join(profileDir(id), TYPE_DIR[type], base);
+  return path.join(profileDir(id), TYPE_DIR[type], path.basename(file));
 }
 
 function toggleContent(id, type, file) {
@@ -436,13 +663,26 @@ function deleteContent(id, type, file) {
   writeProfile(p);
 }
 
+function recordContent(profileId, key, entry, dir) {
+  const cur = getProfile(profileId);
+  const prev = cur.content[key];
+  if (prev && prev.file !== entry.file) {
+    try { fs.unlinkSync(path.join(dir, prev.file)); } catch (e) { /* yok */ }
+    try { fs.unlinkSync(path.join(dir, prev.file + '.disabled')); } catch (e) { /* yok */ }
+  }
+  entry.auto = prev && !prev.auto ? false : entry.auto;
+  cur.content[key] = entry;
+  writeProfile(cur);
+}
+
 // ---------------------------------------------------------------------------
 // Modrinth
 // ---------------------------------------------------------------------------
 async function mrSearch(o) {
   const type = TYPE_DIR[o.type] ? o.type : 'mod';
   const facets = [[`project_type:${type}`]];
-  if (type === 'mod') facets.push(['categories:fabric']);
+  const ml = MR_LOADERS[o.loader];
+  if (type === 'mod' && ml) facets.push(ml.map((l) => `categories:${l}`));
   if (o.gameVersion) facets.push([`versions:${o.gameVersion}`]);
   for (const c of o.categories || []) facets.push([`categories:${c}`]);
   if (o.env === 'client') facets.push(['client_side:required', 'client_side:optional']);
@@ -459,10 +699,12 @@ async function mrSearch(o) {
   return {
     total: data.total_hits || 0,
     hits: (data.hits || []).map((h) => ({
+      source: 'modrinth',
       project_id: h.project_id, slug: h.slug, title: h.title, author: h.author,
       description: h.description, icon_url: h.icon_url, downloads: h.downloads, follows: h.follows,
       date_modified: h.date_modified, categories: h.display_categories || h.categories || [],
       client_side: h.client_side, server_side: h.server_side, project_type: h.project_type,
+      website: `https://modrinth.com/${h.project_type || type}/${h.slug}`,
     })),
   };
 }
@@ -471,8 +713,9 @@ async function installProject(profileId, projectId, type, hooks) {
   hooks = hooks || { task() {}, log() {} };
   if (!TYPE_DIR[type]) throw new Error('Geçersiz içerik türü.');
   const profile = getProfile(profileId);
-  if (type === 'mod' && profile.loader !== 'fabric') {
-    throw new Error('Mod yüklemek için Fabric yükleyicili bir profil gerekli.');
+  const loaders = MR_LOADERS[profile.loader];
+  if (type === 'mod' && !loaders) {
+    throw new Error('Bu profilin yükleyicisi mod desteklemiyor. Fabric, Quilt, Forge veya NeoForge profili oluştur.');
   }
   const gv = JSON.stringify([profile.version]);
   const done = new Set();
@@ -480,7 +723,7 @@ async function installProject(profileId, projectId, type, hooks) {
 
   async function pickVersion(pid, t) {
     const qp = new URLSearchParams({ game_versions: gv });
-    if (t === 'mod') qp.set('loaders', JSON.stringify(['fabric']));
+    if (t === 'mod') qp.set('loaders', JSON.stringify(loaders));
     const vs = await fetchJson(`${MR}/project/${pid}/version?${qp}`);
     if (!vs.length) return null;
     return vs.find((v) => v.version_type === 'release') || vs[0];
@@ -510,17 +753,10 @@ async function installProject(profileId, projectId, type, hooks) {
         const pr = await fetchJson(`${MR}/project/${v.project_id}`);
         info = { title: pr.title, icon: pr.icon_url };
       } catch (e) { /* başlıksız da olur */ }
-      const cur = getProfile(profileId);
-      const prev = cur.content[v.project_id];
-      if (prev && prev.file !== fname) {
-        try { fs.unlinkSync(path.join(dir, prev.file)); } catch (e) { /* yok */ }
-        try { fs.unlinkSync(path.join(dir, prev.file + '.disabled')); } catch (e) { /* yok */ }
-      }
-      cur.content[v.project_id] = {
+      recordContent(profileId, v.project_id, {
         title: info.title || fname, icon: info.icon || null, file: fname, type: t,
-        version: v.version_number, auto: prev && !prev.auto ? false : !top,
-      };
-      writeProfile(cur);
+        version: v.version_number, auto: !top, source: 'modrinth',
+      }, dir);
       installed.push({ projectId: v.project_id, title: info.title || fname, auto: !top });
     } catch (e) {
       if (top) throw e;
@@ -533,7 +769,118 @@ async function installProject(profileId, projectId, type, hooks) {
 }
 
 // ---------------------------------------------------------------------------
-// Skin (CustomSkinLoader ile)
+// CurseForge (sadece modlar)
+// ---------------------------------------------------------------------------
+function cfHeaders() {
+  const key = getKeys().cf;
+  if (!key) throw new Error('CurseForge API anahtarı yok. Ayarlar > API anahtarları bölümüne ekle.');
+  return { 'x-api-key': key };
+}
+async function cfFetch(pathAndQuery) {
+  try {
+    return await fetchJson(CF + pathAndQuery, cfHeaders());
+  } catch (e) {
+    if (e.status === 403 || e.status === 401) throw new Error('CurseForge API anahtarı geçersiz ya da reddedildi.');
+    throw e;
+  }
+}
+
+let cfCatsCache = null;
+async function cfCategories() {
+  if (cfCatsCache) return cfCatsCache;
+  const r = await cfFetch('/categories?gameId=432&classId=6');
+  cfCatsCache = (r.data || []).filter((c) => !c.isClass).map((c) => ({ id: c.id, name: c.name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return cfCatsCache;
+}
+
+async function cfSearch(o) {
+  const limit = Math.min(50, Math.max(5, Number(o.limit) || 20));
+  const index = Math.max(0, (Number(o.page) || 0) * limit);
+  const query = String(o.query || '').trim();
+  if (index + limit > 10000) return { total: 10000, hits: [] };
+  let sortKey = ['relevance', 'downloads', 'updated', 'newest', 'name'].includes(o.sort) ? o.sort : 'relevance';
+  let sortField = CF_SORT[sortKey];
+  if (sortKey === 'relevance' && !query) sortField = CF_SORT.downloads; // arama yoksa en çok indirilenler
+  const qp = new URLSearchParams({
+    gameId: '432', classId: '6', searchFilter: query, sortField: String(sortField),
+    sortOrder: sortKey === 'name' ? 'asc' : 'desc', pageSize: String(limit), index: String(index),
+  });
+  if (o.gameVersion) qp.set('gameVersion', o.gameVersion);
+  if (CF_LOADER[o.loader]) qp.set('modLoaderType', String(CF_LOADER[o.loader]));
+  if (o.category) qp.set('categoryId', String(o.category));
+  const r = await cfFetch('/mods/search?' + qp);
+  return {
+    total: Math.min(10000, (r.pagination && r.pagination.totalCount) || 0),
+    hits: (r.data || []).map((m) => ({
+      source: 'curseforge',
+      project_id: 'cf:' + m.id, cf_id: m.id, slug: m.slug, title: m.name,
+      author: m.authors && m.authors[0] ? m.authors[0].name : '',
+      description: m.summary, icon_url: m.logo ? (m.logo.thumbnailUrl || m.logo.url) : null,
+      downloads: m.downloadCount, follows: m.thumbsUpCount || 0, date_modified: m.dateModified,
+      categories: (m.categories || []).map((c) => c.name),
+      client_side: 'optional', server_side: 'optional', project_type: 'mod',
+      website: m.links && m.links.websiteUrl ? m.links.websiteUrl : `https://www.curseforge.com/minecraft/mc-mods/${m.slug}`,
+    })),
+  };
+}
+
+async function cfInstall(profileId, modId, hooks) {
+  hooks = hooks || { task() {}, log() {} };
+  const profile = getProfile(profileId);
+  const lt = CF_LOADER[profile.loader];
+  if (!lt) throw new Error('Bu profilin yükleyicisi mod desteklemiyor. Fabric, Quilt, Forge veya NeoForge profili oluştur.');
+  const dir = path.join(profileDir(profileId), 'mods');
+  const done = new Set();
+  const installed = [];
+
+  async function pickFile(mid) {
+    const qp = new URLSearchParams({ gameVersion: profile.version, modLoaderType: String(lt), pageSize: '50' });
+    const r = await cfFetch(`/mods/${mid}/files?${qp}`);
+    const files = (r.data || []).filter((f) => f.isAvailable !== false);
+    files.sort((a, b) => new Date(b.fileDate) - new Date(a.fileDate));
+    return files.find((f) => f.releaseType === 1 && f.downloadUrl) || files.find((f) => f.downloadUrl) || files[0] || null;
+  }
+
+  async function inst(mid, top) {
+    try {
+      if (done.has(mid)) return;
+      done.add(mid);
+      const f = await pickFile(mid);
+      if (!f) throw new Error(`Bu sürüm (${profile.version}) ve yükleyici için dosya bulunamadı.`);
+      for (const d of f.dependencies || []) {
+        if (d.relationType === 3) await inst(d.modId, false); // gerekli bağımlılık
+      }
+      if (!f.downloadUrl) {
+        throw new Error('Bu modun yapımcısı CurseForge dışından indirmeyi kapatmış. Modu CurseForge sayfasından elle indirip profilin mods klasörüne koyabilirsin.');
+      }
+      const fname = path.basename(f.fileName);
+      await fsp.mkdir(dir, { recursive: true });
+      hooks.task('İndiriliyor: ' + fname);
+      const h = (f.hashes || []).find((x) => x.algo === 1);
+      await download(f.downloadUrl, path.join(dir, fname), { sha1: h ? h.value : null });
+      let info = {};
+      try {
+        const m = (await cfFetch('/mods/' + mid)).data;
+        info = { title: m.name, icon: m.logo ? (m.logo.thumbnailUrl || m.logo.url) : null };
+      } catch (e) { /* başlıksız da olur */ }
+      recordContent(profileId, 'cf:' + mid, {
+        title: info.title || fname, icon: info.icon || null, file: fname, type: 'mod',
+        version: f.displayName || fname, auto: !top, source: 'curseforge',
+      }, dir);
+      installed.push({ projectId: 'cf:' + mid, title: info.title || fname, auto: !top });
+    } catch (e) {
+      if (top) throw e;
+      hooks.log('Bağımlılık yüklenemedi: ' + e.message);
+    }
+  }
+
+  await inst(Number(modId), true);
+  return installed;
+}
+
+// ---------------------------------------------------------------------------
+// Skin (offline modda CustomSkinLoader ile)
 // ---------------------------------------------------------------------------
 function pngSize(buf) {
   if (buf.length < 24 || buf.slice(0, 8).toString('hex') !== '89504e470d0a1a0a') {
@@ -566,8 +913,8 @@ async function applySkin(profile, username, hooks) {
   const dir = path.join(profileDir(profile.id), 'CustomSkinLoader', 'LocalSkin', 'skins');
   fs.mkdirSync(dir, { recursive: true });
   fs.copyFileSync(P.skin, path.join(dir, username + '.png'));
-  if (profile.loader !== 'fabric') {
-    hooks.log('Skin kaydedildi ama görünmesi için profilin Fabric olması gerekir.');
+  if (!MR_LOADERS[profile.loader]) {
+    hooks.log('Skin kaydedildi ama görünmesi için profilin Fabric, Quilt, Forge veya NeoForge olması gerekir.');
     return;
   }
   const modsDir = path.join(profileDir(profile.id), 'mods');
@@ -585,21 +932,37 @@ async function applySkin(profile, username, hooks) {
 async function launchProfile(profileId, hooks) {
   const profile = getProfile(profileId);
   const settings = loadSettings();
-  const username = String(settings.username || '').trim();
-  if (!/^[A-Za-z0-9_]{3,16}$/.test(username)) {
-    throw new Error('Ayarlar sayfasından geçerli bir kullanıcı adı gir (3-16 karakter; harf, rakam, _).');
+
+  // Hesap: offline ya da Microsoft
+  let username;
+  let uuid;
+  let token = '0';
+  let userType = 'legacy';
+  let xuid = '0';
+  const microsoft = settings.accountMode === 'microsoft';
+  if (microsoft) {
+    const a = hooks.getAuth ? await hooks.getAuth() : null;
+    if (!a) throw new Error('Microsoft hesabıyla giriş yapmamışsın. Ayarlar > Hesap bölümünden giriş yap.');
+    username = a.name; uuid = a.uuid; token = a.token; userType = 'msa'; xuid = a.xuid || '0';
+  } else {
+    username = String(settings.username || '').trim();
+    if (!/^[A-Za-z0-9_]{3,16}$/.test(username)) {
+      throw new Error('Ayarlar sayfasından geçerli bir kullanıcı adı gir (3-16 karakter; harf, rakam, _).');
+    }
+    uuid = offlineUuid(username);
   }
+
   const gameDir = profileDir(profileId);
   fs.mkdirSync(path.join(gameDir, 'mods'), { recursive: true });
   const ram = Math.max(512, Number(profile.ram || settings.ram) || 2048);
 
   hooks.task('Sürüm bilgisi alınıyor...');
-  const versionId = profile.loader === 'fabric' ? await ensureFabric(profile.version) : profile.version;
+  const versionId = await ensureLoader(profile, hooks);
   const meta = await loadMeta(versionId);
   const java = await ensureJava((meta.javaVersion && meta.javaVersion.majorVersion) || 8, hooks);
 
   const jarId = meta._jarId;
-  const clientJar = path.join(P.versions, jarId, jarId + '.jar');
+  let clientJar = path.join(P.versions, jarId, jarId + '.jar');
   const tasks = new Map();
   const cp = [];
   const natives = [];
@@ -611,14 +974,15 @@ async function launchProfile(profileId, hooks) {
     if (!rulesOk(lib.rules)) continue;
     const dl = lib.downloads || {};
     const art = dl.artifact;
-    if (art && art.path && art.url) {
+    if (art && art.path) {
       const p = path.join(P.libs, art.path);
-      add(art.url, p, art.sha1);
+      if (art.url) add(art.url, p, art.sha1); // url boşsa dosya yükleyici tarafından zaten konmuştur
       if (!cp.includes(p)) cp.push(p);
-    } else if (!lib.downloads && lib.name && lib.url) { // Fabric tarzı maven kütüphanesi
+    } else if (!lib.downloads && lib.name) { // Fabric/Forge tarzı maven kütüphanesi
       const rel = mavenPath(lib.name);
       const p = path.join(P.libs, rel);
-      const baseUrl = lib.url.endsWith('/') ? lib.url : lib.url + '/';
+      let baseUrl = lib.url || 'https://libraries.minecraft.net/';
+      if (!baseUrl.endsWith('/')) baseUrl += '/';
       add(baseUrl + rel, p, lib.sha1 || null);
       if (!cp.includes(p)) cp.push(p);
     }
@@ -652,6 +1016,16 @@ async function launchProfile(profileId, hooks) {
     if (finished % 8 === 0 || finished === list.length) hooks.task('Dosyalar indiriliyor', finished, list.length);
   });
 
+  // Forge / NeoForge, sınıf yolunda "<sürüm_adı>.jar" bekler: oyun jar'ını o adla kopyala
+  if (profile.loader === 'forge' || profile.loader === 'neoforge') {
+    const copy = path.join(P.versions, versionId, versionId + '.jar');
+    if (!fs.existsSync(copy)) {
+      fs.mkdirSync(path.dirname(copy), { recursive: true });
+      fs.copyFileSync(clientJar, copy);
+    }
+    clientJar = copy;
+  }
+
   let assetsGame = P.assets;
   if (index.map_to_resources || index.virtual) {
     const target = index.map_to_resources ? path.join(gameDir, 'resources') : path.join(P.assets, 'virtual', 'legacy');
@@ -677,20 +1051,24 @@ async function launchProfile(profileId, hooks) {
     }
   }
 
-  try {
-    await applySkin(profile, username, hooks);
-  } catch (e) {
-    hooks.log('Skin uygulanamadı (oyun yine de açılacak): ' + e.message);
+  // Microsoft hesabında skin hesaptan gelir; sadece offline modda CustomSkinLoader kullanılır
+  if (!microsoft) {
+    try {
+      await applySkin(profile, username, hooks);
+    } catch (e) {
+      hooks.log('Skin uygulanamadı (oyun yine de açılacak): ' + e.message);
+    }
   }
 
   const classpath = cp.concat([clientJar]).join(path.delimiter);
   const vars = {
     auth_player_name: username, version_name: versionId, game_directory: gameDir,
     assets_root: P.assets, assets_index_name: ai.id, game_assets: assetsGame,
-    auth_uuid: offlineUuid(username), auth_access_token: '0', auth_session: '0',
-    clientid: '0', auth_xuid: '0', user_type: 'legacy', user_properties: '{}',
+    auth_uuid: uuid, auth_access_token: token, auth_session: token,
+    clientid: '0', auth_xuid: xuid, user_type: userType, user_properties: '{}',
     version_type: meta.type || 'release', natives_directory: nativesDir,
-    launcher_name: 'CrownbearsLauncher', launcher_version: '1', classpath,
+    launcher_name: 'SharkLauncher', launcher_version: '1', classpath,
+    library_directory: P.libs, classpath_separator: path.delimiter,
   };
 
   let jvmArgs;
@@ -723,13 +1101,15 @@ async function launchProfile(profileId, hooks) {
 
 module.exports = {
   init, P, OS_NAME,
-  loadSettings, saveSettings,
+  loadSettings, saveSettings, getKeys,
   listVersions,
   listProfiles, getProfile, createProfile, updateProfile, deleteProfile, profileDir,
   listContent, toggleContent, deleteContent,
   mrSearch, installProject,
+  cfSearch, cfCategories, cfInstall,
   setSkin, getSkinDataUrl, clearSkin,
   launchProfile,
+  MOD_LOADERS: Object.keys(MR_LOADERS),
   // test için
-  _t: { rulesOk, collectArgs, mavenPath, offlineUuid, pngSize, loadMeta, slug },
+  _t: { rulesOk, collectArgs, mavenPath, offlineUuid, pngSize, loadMeta, slug, neoPrefix, cmpVer, resolveForge, resolveNeoForge, parseOptifineName, ensureFabricLike },
 };
